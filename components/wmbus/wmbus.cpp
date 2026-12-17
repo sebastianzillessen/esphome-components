@@ -37,7 +37,7 @@ namespace wmbus {
   }
 
   void WMBusComponent::handle_frame(WMbusFrame &mbus_data) {
-    std::string telegram = format_hex_pretty(mbus_data.frame);
+    std::string telegram = ::format_hex_pretty(mbus_data.frame);
     telegram.erase(std::remove(telegram.begin(), telegram.end(), '.'), telegram.end());
 
     // Telegram is a large object (many strings/vectors); keep it off the
@@ -197,7 +197,7 @@ namespace wmbus {
   ///////////////////////////////////////
 
   void WMBusListener::dump_config() {
-    std::string key = format_hex_pretty(this->key);
+    std::string key = ::format_hex_pretty(this->key);
     key.erase(std::remove(key.begin(), key.end(), '.'), key.end());
     if (key.size()) {
       key.erase(key.size() - 5);
