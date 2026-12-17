@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import esphome.codegen as cg
@@ -13,6 +14,8 @@ from esphome.const import (
     CONF_CS_PIN,
     CONF_FREQUENCY,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 CONF_GDO0_PIN = "gdo0_pin"
 CONF_GDO2_PIN = "gdo2_pin"
@@ -81,3 +84,57 @@ async def to_code(config):
             CORE.relative_build_path("wmbus_rodata_to_flash.py"),
         )
         cg.add_platformio_option("extra_scripts", ["post:wmbus_rodata_to_flash.py"])
+        # The native 'arduino' toolchain (ESPHome default since 2026.x) ignores
+        # extra_scripts; patch its own linker-script step instead.
+        _hook_native_ld_surgery()
+
+
+# Same rule as in rodata_to_flash.py.script, for the native toolchain.
+_RODATA_MARKER = "*(.ver_number)"
+_RODATA_RULE = (
+    "\n    /* wmbus rodata: keep wmbusmeters read-only data in flash */"
+    "\n    */wmbus/*.o(.rodata .rodata.*)"
+)
+
+
+def _hook_native_ld_surgery():
+    """Add the wmbus .rodata -> flash rule to the linker script that the
+    native ESP8266 toolchain generates.
+
+    The native builder runs every generated common linker script through
+    build_surgery.relocate_ratetable() and keys its cache on
+    build_surgery.surgery_fingerprint(); wrapping both adds our rule and
+    makes sure a cached unpatched script is regenerated.
+    """
+    try:
+        from esphome.components.esp8266 import build_surgery
+    except ImportError:
+        return  # older ESPHome: PlatformIO only, extra_scripts does the job
+    if getattr(build_surgery, "_wmbus_hooked", False):
+        return
+    orig_relocate = getattr(build_surgery, "relocate_ratetable", None)
+    orig_fingerprint = getattr(build_surgery, "surgery_fingerprint", None)
+    if orig_relocate is None or orig_fingerprint is None:
+        _LOGGER.warning(
+            "wmbus: cannot hook the native linker script; wmbus .rodata stays "
+            "in RAM. Use 'toolchain: platformio' under 'esp8266:' if RAM runs out."
+        )
+        return
+
+    def relocate_ratetable(content):
+        content = orig_relocate(content)
+        if "wmbus rodata" in content:
+            return content
+        if _RODATA_MARKER not in content:
+            _LOGGER.warning(
+                "wmbus: linker script marker not found, wmbus .rodata stays in RAM"
+            )
+            return content
+        return content.replace(_RODATA_MARKER, _RODATA_MARKER + _RODATA_RULE, 1)
+
+    def surgery_fingerprint():
+        return orig_fingerprint() + "+wmbus-rodata-1"
+
+    build_surgery.relocate_ratetable = relocate_ratetable
+    build_surgery.surgery_fingerprint = surgery_fingerprint
+    build_surgery._wmbus_hooked = True
